@@ -5,10 +5,14 @@
 #
 # Upload files to a Galapagos endpoint
 
+import http.client
 import json
+import socket
 import urllib.request
 import urllib.error
 import uuid
+
+MAX_MESSAGE_LENGTH = 500
 
 
 def _encode_multipart(fields, files):
@@ -41,21 +45,30 @@ def _encode_multipart(fields, files):
 
 
 def _extract_server_message(raw):
+    raw = raw.strip()
     try:
-        return json.loads(raw).get("message", raw)
+        message = json.loads(raw).get("message")
     except (ValueError, AttributeError):
-        return raw
+        message = None
+    if message:
+        return str(message)
+    # Not the JSON we expect, for example an HTML error page from a proxy
+    if len(raw) > MAX_MESSAGE_LENGTH:
+        raw = raw[:MAX_MESSAGE_LENGTH] + "..."
+    return raw or "(empty response)"
 
 
 def upload(url, product_key, fields, files, timeout=120):
     """POST form fields and files ({name: (filename, bytes)}) to a
-    Galapagos endpoint. Returns (ok, message)."""
+    Galapagos endpoint. Returns (ok, message). This function does not
+    raise an exception for a network or server failure."""
     content_type, body = _encode_multipart(fields, files)
 
     request = urllib.request.Request(url, data=body, method="POST")
     request.add_header("Product-Key", product_key)
     request.add_header("Content-Type", content_type)
 
+    timed_out = f"Upload to {url} timed out after {timeout}s"
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode(errors="replace")
@@ -63,8 +76,36 @@ def upload(url, product_key, fields, files, timeout=120):
     except urllib.error.HTTPError as e:
         raw = e.read().decode(errors="replace")
         message = _extract_server_message(raw)
-        return False, f"Galapagos rejected the upload ({e.code}): {message}"
+        return False, f"Galapagos rejected the upload ({e.code} {e.reason}): {message}"
     except urllib.error.URLError as e:
+        if isinstance(e.reason, socket.timeout):
+            return False, timed_out
         return False, f"Could not reach Galapagos at {url}: {e.reason}"
-    except TimeoutError:
-        return False, f"Upload to {url} timed out after {timeout}s"
+    except socket.timeout:
+        return False, timed_out
+    except (http.client.HTTPException, OSError) as e:
+        return False, f"Connection to {url} failed: {e!r}"
+
+
+def send(d, what, endpoint, product_key, fields, paths):
+    """Upload the files in paths ({name: path}) to a Galapagos endpoint """
+    import os
+    import bb
+
+    files = {}
+    for name, path in paths.items():
+        try:
+            with open(path, "rb") as f:
+                files[name] = (os.path.basename(path), f.read())
+        except OSError as e:
+            bb.warn(f"Galapagos {what} upload failed: could not read {path}: {e.strerror}")
+            return False
+
+    url = d.getVar("GALAPAGOS_URL").rstrip("/") + endpoint
+    bb.plain(f"Uploading {' and '.join(paths.values())} to Galapagos")
+    ok, message = upload(url, product_key, fields, files)
+    if not ok:
+        bb.warn(f"Galapagos {what} upload failed: {message}")
+        return False
+    bb.plain(f"Galapagos: {message}")
+    return True

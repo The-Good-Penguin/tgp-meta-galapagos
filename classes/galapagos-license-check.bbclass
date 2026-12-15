@@ -86,9 +86,6 @@ python do_galapagos_license_upload () {
     if not all((product_name, product_key, email, interval)):
         return
 
-    with open(manifest_path, "rb") as manifest_file:
-        manifest_content = manifest_file.read()
-
     fields = {
         "product": product_name,
         "email": email,
@@ -96,17 +93,9 @@ python do_galapagos_license_upload () {
         "image_name": image_name,
         "product_tag": product_tag,
     }
-    files = {
-        "license_manifest": ("license.manifest", manifest_content),
-    }
+    paths = {"license_manifest": manifest_path}
 
-    url = d.getVar('GALAPAGOS_URL') + "/license"
-    bb.plain(f"Uploading license.manifest for {image_name} to Galapagos")
-    ok, message = gal_upload.upload(url, product_key, fields, files)
-    if ok:
-        bb.plain(f"Galapagos: {message}")
-    else:
-        bb.warn(message)
+    gal_upload.send(d, "license manifest", "/license", product_key, fields, paths)
 }
 
 addtask do_galapagos_license_upload before do_rm_work do_build after do_image_complete
